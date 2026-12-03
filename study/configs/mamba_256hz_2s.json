@@ -1,0 +1,76 @@
+{
+  "name": "mamba-256hz-2s",
+  "data": {
+    "raw_dir": "/content/drive/MyDrive/Graduation_Research/MEEGDateset",
+    "prepared_dir": "/content/drive/MyDrive/Graduation_Research/MEEG_prepared_256hz",
+    "source_fs": 1000,
+    "target_fs": 256,
+    "bandpass": [
+      1.0,
+      50.0
+    ],
+    "filter_order": 4,
+    "channels": [
+      "TP9",
+      "AF7",
+      "AF8",
+      "TP10"
+    ],
+    "meeg_index": {
+      "TP9": 16,
+      "AF7": 2,
+      "AF8": 3,
+      "TP10": 17
+    },
+    "meeg_name": {
+      "TP9": "T7",
+      "AF7": "AF3",
+      "AF8": "AF4",
+      "TP10": "T8"
+    }
+  },
+  "window": {
+    "seconds": 2.0,
+    "stride_seconds": 1.0
+  },
+  "normalization": "window_zscore",
+  "labels": [
+    "Valence",
+    "Arousal"
+  ],
+  "models": [
+    "Mamba_Bi"
+  ],
+  "d_model": 64,
+  "cv": {
+    "outer_folds": 8,
+    "inner_val_fraction": 0.15,
+    "mode": "subject"
+  },
+  "hpo": {
+    "trials": 8,
+    "epochs": 5,
+    "lr": [
+      0.0001,
+      0.001
+    ],
+    "batch_size": [
+      64,
+      128
+    ]
+  },
+  "train": {
+    "max_epochs": 30,
+    "patience": 5
+  },
+  "vote_n": [
+    1,
+    2,
+    4,
+    8,
+    16,
+    32
+  ],
+  "seed": 42,
+  "output_dir": "/content/drive/MyDrive/Graduation_Research/runs"
+}

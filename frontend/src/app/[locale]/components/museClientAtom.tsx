@@ -36,5 +36,7 @@ export const rawDataAtom = atom<StreamData[]>([]);
 export const lastDataTimestampAtom = atom<number>(Date.now());
 // Live valence/arousal pair (probabilities 0..1 or null)
 export const liveVAAtom = atom<{ v: number | null; a: number | null } | null>({ v: null, a: null });
+// Running experiment session (backend /sessions); null when no session is running.
+export const sessionAtom = atom<{ id: string; startedAt: number; isTest: boolean } | null>(null);
 // export const dbRawAtom = atom<EEGsv2>();
 // export const dbFilteredAtom = atom<EEGsv2>();

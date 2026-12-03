@@ -30,20 +30,28 @@ def load_emotion_model(name: str, valence_path: str, arousal_path: str, params: 
         raise RuntimeError("torch not available; install PyTorch to load models")
 
     from .emotion_model import EmotionModel
+    from .eeg_preprocess import get_preprocess_config
 
     # Prefer adaptive loading: detect checkpoint dims and instantiate accordingly
     try:
         model = EmotionModel.load_from_checkpoints(valence_path=valence_path, arousal_path=arousal_path, params=params)
-        _MODEL_REGISTRY[name] = model
-        return model
     except Exception as e:
         # fallback to legacy constructor
         try:
             model = EmotionModel(valence_path=valence_path, arousal_path=arousal_path, params=params)
-            _MODEL_REGISTRY[name] = model
-            return model
         except Exception as e2:
             raise RuntimeError(f"Failed to load emotion model adaptively or via legacy path: {e}; {e2}")
+
+    # Bind the preprocessing the weights were trained with, so every inference
+    # path (and /status) uses the same conditions.
+    cfg = get_preprocess_config()
+    model.preprocess = cfg
+    model.use_stats = cfg.normalization == "stats"
+    model.params["seq_len"] = cfg.window_samples
+    if model.use_stats and (getattr(model, "mean_v", None) is None or getattr(model, "mean_a", None) is None):
+        print("[loader] WARNING: preprocess config expects training-set stats but *_stats.joblib was not loaded")
+    _MODEL_REGISTRY[name] = model
+    return model
 
 
 def get_model(name: str):

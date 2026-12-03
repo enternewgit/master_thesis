@@ -1,0 +1,9 @@
+# torch is preinstalled on Colab; on the GPU server install the CUDA build matching the driver first.
+numpy
+scipy>=1.11
+pandas
+scikit-learn
+optuna
+# Mamba_Bi only (CUDA required). See README for install notes.
+mamba-ssm
+causal-conv1d
