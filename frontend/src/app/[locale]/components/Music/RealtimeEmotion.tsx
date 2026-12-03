@@ -1,27 +1,35 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { useAtom } from "jotai";
-import { rawDataAtom, liveVAAtom } from "../museClientAtom";
+import { rawDataAtom, liveVAAtom, sessionAtom } from "../museClientAtom";
 import { connectedAtom } from "../EEG/EEGatoms";
 import { getApiBase, getWsBase } from "@/lib/apiBase";
 
 type ConnectionStatus = "idle" | "connecting" | "connected" | "error" | "disconnected";
 
-const DEFAULT_SEQ_LEN = 100;
+// Fallback if /eeg_emotion/status is unreachable: raw Muse stream, 4 channels.
 const DEFAULT_CHANNELS = 4;
 const SEND_INTERVAL_MS = 500;
+
+type PreprocessInfo = { input_fs?: number; min_input_samples?: number; input_channels?: string[] };
+type StreamStatus = { ready: boolean; buffered_seconds?: number; need_seconds?: number; gaps?: number; recording_id?: string | null };
 
 export default function RealtimeEmotion() {
   const [connected] = useAtom(connectedAtom);
   const [rawData] = useAtom(rawDataAtom);
   const [, setLiveVA] = useAtom(liveVAAtom);
+  // The backend binds a stream to a session at its first message, so the socket is
+  // reopened whenever a session starts or ends (one recording per session).
+  const [session] = useAtom(sessionAtom);
+  const sessionId = session?.id ?? null;
 
   const [status, setStatus] = useState<ConnectionStatus>("idle");
   const [valence, setValence] = useState<number | null>(null);
   const [arousal, setArousal] = useState<number | null>(null);
   const [vaHistory, setVaHistory] = useState<Array<{ x: number; y: number; t: number }>>([]);
-  const [modelParams, setModelParams] = useState<{ n_channels?: number; seq_len?: number } | null>(null);
+  const [modelParams, setModelParams] = useState<PreprocessInfo | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [streamStatus, setStreamStatus] = useState<StreamStatus | null>(null);
 
   // Kept in sync with rawData below so the send interval always reads the latest
   // buffer, instead of a stale snapshot captured when the effect last ran.
@@ -29,6 +37,9 @@ export default function RealtimeEmotion() {
   // Tracks whether a previously sent window is still awaiting a response, so the
   // send interval can back off instead of piling up requests on a busy backend.
   const pendingRef = useRef(false);
+  // muse-js timestamp of the last sample sent. Every newer sample is sent exactly
+  // once (backlog included), so the backend sees a gap-free stream and can record it.
+  const lastSentTsRef = useRef<number | null>(null);
   // Kept in sync with modelParams below so it can be read inside the send interval
   // without being a dependency of the WebSocket-lifecycle effect -- if it were,
   // the fetch below resolving mid-handshake would tear down and recreate the
@@ -51,7 +62,9 @@ export default function RealtimeEmotion() {
       try {
         const j = await res.json();
         if (!mounted) return;
-        if (j?.params) setModelParams(j.params);
+        // The backend converts raw Muse chunks to model input itself; we only need
+        // to know how many raw samples (at the raw rate) make a usable chunk.
+        if (j?.preprocess) setModelParams(j.preprocess);
       } catch (e) {
         // ignore
       }
@@ -68,7 +81,14 @@ export default function RealtimeEmotion() {
     setStatus("connecting");
     const socket = new WebSocket(`${getWsBase()}/eeg_emotion/ws`);
 
-    socket.onopen = () => setStatus("connected");
+    socket.onopen = () => {
+      // Start the stream at "now": samples buffered before the socket opened are not sent.
+      const cur = rawDataRef.current;
+      lastSentTsRef.current = cur && cur.length > 0 ? cur[cur.length - 1].timestamp : null;
+      pendingRef.current = false;
+      setStreamStatus(null);
+      setStatus("connected");
+    };
     socket.onerror = () => setStatus("error");
     socket.onclose = () => setStatus("disconnected");
 
@@ -80,6 +100,17 @@ export default function RealtimeEmotion() {
           setErrorMessage(String(data.error));
           return;
         }
+        if (typeof data.ready === "boolean") {
+          setStreamStatus({
+            ready: data.ready,
+            buffered_seconds: data.buffered_seconds,
+            need_seconds: data.need_seconds,
+            gaps: data.gaps,
+            recording_id: data.recording_id,
+          });
+        }
+        // Warming up (or nothing new to infer on): no estimate in this reply.
+        if (data.valence === undefined || data.arousal === undefined) return;
         const v = Number(data.valence);
         const a = Number(data.arousal);
         if (!Number.isFinite(v) || !Number.isFinite(a)) return;
@@ -101,22 +132,33 @@ export default function RealtimeEmotion() {
       const current = rawDataRef.current;
       if (!current || current.length === 0) return;
 
-      const seqLen = modelParamsRef.current?.seq_len ?? DEFAULT_SEQ_LEN;
-      const expectedChannels = modelParamsRef.current?.n_channels ?? DEFAULT_CHANNELS;
+      const info = modelParamsRef.current;
+      const expectedChannels = info?.input_channels?.length ?? DEFAULT_CHANNELS;
 
-      const windowSlice = current.slice(-seqLen);
-      const padCount = seqLen - windowSlice.length;
-      const samples: number[][] = Array.from({ length: expectedChannels }, () => Array(seqLen).fill(0));
-      for (let t = 0; t < windowSlice.length; t++) {
-        const row = windowSlice[t].data || [];
-        const targetIdx = padCount + t;
+      // Collect every sample newer than the last one sent (raw Muse channel order).
+      const lastSent = lastSentTsRef.current;
+      if (lastSent === null) {
+        lastSentTsRef.current = current[current.length - 1].timestamp;
+        return;
+      }
+      let start = current.length;
+      while (start > 0 && current[start - 1].timestamp > lastSent) start--;
+      if (start === current.length) return;
+      const fresh = current.slice(start);
+
+      const samples: number[][] = Array.from({ length: expectedChannels }, () => Array(fresh.length).fill(0));
+      const timestamps: number[] = new Array(fresh.length);
+      for (let t = 0; t < fresh.length; t++) {
+        const row = fresh[t].data || [];
+        timestamps[t] = fresh[t].timestamp;
         for (let c = 0; c < expectedChannels; c++) {
           const val = c < row.length && typeof row[c] === "number" && Number.isFinite(row[c]) ? row[c] : 0;
-          samples[c][targetIdx] = val;
+          samples[c][t] = val;
         }
       }
+      lastSentTsRef.current = timestamps[timestamps.length - 1];
       pendingRef.current = true;
-      socket.send(JSON.stringify({ samples }));
+      socket.send(JSON.stringify(sessionId ? { samples, timestamps, session_id: sessionId } : { samples, timestamps }));
     }, SEND_INTERVAL_MS);
 
     return () => {
@@ -129,7 +171,7 @@ export default function RealtimeEmotion() {
         socket.close();
       }
     };
-  }, [connected, setLiveVA]);
+  }, [connected, setLiveVA, sessionId]);
 
   const statusColor = status === "connected" ? "#2e7d32" : status === "error" ? "#c62828" : "#757575";
 
@@ -142,6 +184,16 @@ export default function RealtimeEmotion() {
           <span style={{ marginLeft: 8, fontSize: 12, color: "#c62828" }}>({errorMessage})</span>
         )}
       </div>
+
+      {streamStatus && (
+        <div style={{ marginBottom: 8, fontSize: 12, color: "#555" }}>
+          {streamStatus.ready
+            ? "streaming"
+            : `warming up ${streamStatus.buffered_seconds ?? 0}/${streamStatus.need_seconds ?? "?"}s`}
+          {streamStatus.gaps ? ` · gaps: ${streamStatus.gaps}` : ""}
+          {streamStatus.recording_id ? ` · rec: ${streamStatus.recording_id}` : " · rec: off"}
+        </div>
+      )}
 
       <div style={{ marginBottom: 8 }}>
         <strong>Valence:</strong> {valence === null ? "-" : valence.toFixed(3)}

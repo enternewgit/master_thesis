@@ -20,7 +20,7 @@ from ..music_ai.loader import get_model, load_emotion_model
 from ..music_ai.generate_mrt2_local import generate_local as generate_local_mrt2
 from ..music_ai.infer import predict_from_eeg, predict_batch_from_eeg
 from ..music_ai.generator import _file_iterator
-from ..music_ai.eeg_preprocess import MUSE_INPUT_FS, MODEL_EEG_FS, resample_eeg_channels
+from ..music_ai.eeg_preprocess import get_preprocess_config, prepare_windows
 
 router = APIRouter()
 
@@ -97,13 +97,13 @@ class FeedbackRequest(BaseModel):
     - `samples`: channels x samples (List[List[float]]) representing 60s of continuous EEG.
     - `target_valence` / `target_arousal`: desired target scores in [0,1].
     - `alpha`: feedback interpolation coefficient (optional, default 0.3).
-    - `hop`: sliding window hop size in samples (optional). If omitted, defaults to seq_len//2.
+    - `hop`: sliding window hop size in input-rate (Muse) samples (optional). If omitted, uses the training stride from the preprocess config.
     """
     samples: List[List[float]] = Field(..., description="channels x time samples (float)")
     target_valence: float = Field(..., ge=0.0, le=1.0)
     target_arousal: float = Field(..., ge=0.0, le=1.0)
     alpha: Optional[float] = Field(0.3, ge=0.0, le=1.0)
-    hop: Optional[int] = Field(None, description="Hop size in samples for sliding windows; default = seq_len//2")
+    hop: Optional[int] = Field(None, description="Hop size in input-rate (Muse) samples; default = training stride from the preprocess config")
     duration: Optional[float] = Field(None, description="Requested output audio duration in seconds (optional). If omitted, defaults to 8s")
     base_prompt: Optional[str] = Field(None, description="Optional prompt template for generation. Use placeholders like {next_v}, {next_a}, {target_v}, {target_a}, {current_v}, {current_a}")
     provider: Optional[str] = Field("mrt2", description="Music generation backend; only 'mrt2' (Magenta RealTime 2) is supported")
@@ -113,27 +113,6 @@ class FeedbackRequest(BaseModel):
     override_current: Optional[bool] = Field(False, description="If true, use override_current_valence/arousal as current scores (testing only)")
     override_current_valence: Optional[float] = Field(None, ge=0.0, le=1.0)
     override_current_arousal: Optional[float] = Field(None, ge=0.0, le=1.0)
-
-
-def _slice_windows(samples: np.ndarray, seq_len: int, hop: Optional[int] = None) -> np.ndarray:
-    """Slice `samples` (channels x time) into windows of length `seq_len`.
-
-    Returns array shaped (n_windows, channels, seq_len).
-    Uses overlap controlled by `hop`. If hop is None, defaults to seq_len//2.
-    """
-    if samples.ndim != 2:
-        raise ValueError("samples must be a 2D array (channels x time)")
-
-    channels, total = samples.shape
-    if total < seq_len:
-        raise ValueError(f"Not enough samples ({total}) for one window of length {seq_len}")
-
-    if hop is None:
-        hop = max(1, seq_len // 2)
-
-    starts = list(range(0, total - seq_len + 1, hop))
-    windows = np.stack([samples[:, s : s + seq_len] for s in starts], axis=0)
-    return windows
 
 
 def _log_stage_timing(t_request_start, t_preprocess_done, t_inference_done, t_prompt_done,
@@ -421,7 +400,7 @@ async def feedback_endpoint(body: FeedbackRequest):
 
     Algorithm:
     - ensure emotion model loaded
-    - slice 60s data into sliding windows (seq_len)
+    - preprocess 60s data (music_ai.eeg_preprocess) into model windows
     - run per-window inference and average scores
     - compute Next Goal = Current + (Target - Current) * alpha
     - generate audio locally to move toward Next Goal and stream WAV
@@ -441,30 +420,16 @@ async def feedback_endpoint(body: FeedbackRequest):
             except Exception as e:
                 raise HTTPException(status_code=500, detail=f"Failed to load emotion model: {e}")
 
-        params = getattr(model, "params", {}) or {}
-        expected_channels = int(params.get("n_channels", 4))
-        seq_len = int(params.get("seq_len", 100))
-
-        # Convert samples to numpy array (channels x time)
+        # Raw Muse chunk (channels x time @ input_fs, Muse channel order). All
+        # conversion to model input happens in music_ai.eeg_preprocess.
+        cfg = get_preprocess_config()
         arr = np.array(body.samples, dtype=float)
         if arr.ndim != 2:
             raise HTTPException(status_code=400, detail="'samples' must be 2D (channels x time)")
-
-        # Server-side preprocessing for Muse2 stream: 256Hz -> 200Hz before inference.
-        # This keeps model time-scale consistent with training-time assumptions.
-        try:
-            orig_total = int(arr.shape[1])
-            arr = resample_eeg_channels(arr, src_fs=MUSE_INPUT_FS, dst_fs=MODEL_EEG_FS)
-            new_total = int(arr.shape[1])
-            if new_total != orig_total:
-                print(f"[experiment] resampled EEG: {orig_total} samples @ {MUSE_INPUT_FS}Hz -> {new_total} samples @ {MODEL_EEG_FS}Hz")
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"EEG resampling failed: {e}")
-        t_preprocess_done = time.time()
-
         ch, total = arr.shape
-        if ch != expected_channels:
-            raise HTTPException(status_code=400, detail=f"Expected {expected_channels} channels, got {ch}")
+        if ch != len(cfg.input_channels):
+            raise HTTPException(status_code=400, detail=f"Expected {len(cfg.input_channels)} channels {list(cfg.input_channels)}, got {ch}")
+        t_preprocess_done = time.time()
 
         # EXPERIMENT_STATE["seed"] is None exactly at the start of a session
         # (cleared by /experiment/stop, set once by _ensure_session_seed()
@@ -510,7 +475,7 @@ async def feedback_endpoint(body: FeedbackRequest):
             # Warm-up safety: if very few samples were provided (e.g. user pressed Start without real data),
             # skip per-window inference and use a neutral/relaxing prompt instead of reacting to near-zero data.
             MIN_SECONDS_WARMUP = 10
-            MIN_SAMPLES_WARMUP = MODEL_EEG_FS * MIN_SECONDS_WARMUP
+            MIN_SAMPLES_WARMUP = cfg.input_fs * MIN_SECONDS_WARMUP
             if total < MIN_SAMPLES_WARMUP:
                 print(f"[experiment] Warm-up: Data too short ({total} samples). Using default prompt and neutral scores.")
                 # set neutral current scores (safe defaults)
@@ -544,17 +509,18 @@ async def feedback_endpoint(body: FeedbackRequest):
                     "seed": _ensure_session_seed(),
                 })
             else:
-                # Slice into windows and run normal per-window inference
+                # Preprocess + slice into windows as in training, then per-window inference
                 if body.hop is not None:
-                    # Convert incoming hop (Muse 256Hz domain) into model domain (200Hz).
-                    hop = max(1, int(round(float(body.hop) * MODEL_EEG_FS / MUSE_INPUT_FS)))
+                    # Incoming hop is in input-rate (Muse) samples; convert to model rate.
+                    hop = max(1, int(round(float(body.hop) * cfg.model_fs / cfg.input_fs)))
                 else:
-                    hop = max(1, seq_len // 2)
-                print(f"[experiment] slicing {total} samples into windows (seq_len={seq_len}, hop={hop})")
+                    hop = cfg.window_stride
+                print(f"[experiment] preprocessing {total} samples with '{cfg.name}' (window={cfg.window_samples}@{cfg.model_fs}Hz, hop={hop})")
                 try:
-                    windows = _slice_windows(arr, seq_len=seq_len, hop=hop)
+                    windows = prepare_windows(arr, cfg, stride=hop)
                 except ValueError as e:
                     raise HTTPException(status_code=400, detail=str(e))
+                t_preprocess_done = time.time()
 
                 n_windows = int(windows.shape[0])
                 print(f"[experiment] windows count: {n_windows}")

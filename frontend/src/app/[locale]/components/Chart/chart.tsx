@@ -18,6 +18,7 @@ import BandPower from "./bp";
 import MusicComponent from "../Music";
 import RealtimeEmotion from "../Music/RealtimeEmotion";
 import RealtimeMusic from "../Music/RealtimeMusic";
+import SessionPanel from "../Music/SessionPanel";
 
 interface ChartData {
   id: string;
@@ -35,6 +36,7 @@ const ChartComponentMap: Record<string, React.ReactElement> = {
   music: <MusicComponent />,
   emotion_realtime: <RealtimeEmotion />,
   music_realtime: <RealtimeMusic />,
+  session: <SessionPanel />,
 };
 
 export default function Chart() {
@@ -80,6 +82,13 @@ export default function Chart() {
       visible: false,
       position: { x: 250, y: 250 },
       size: { width: 450, height: 350 },
+    },
+    {
+      id: "session",
+      title: "Session",
+      visible: false,
+      position: { x: 300, y: 300 },
+      size: { width: 360, height: 380 },
     },
   ];
   const [charts, setCharts] = useState<ChartData[]>(initialCharts);

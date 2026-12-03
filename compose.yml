@@ -2,6 +2,8 @@ services:
   backend:
     volumes:
       - ./models:/models:ro
+      # Raw EEG recordings (one folder per /eeg_emotion/ws stream), kept on the host
+      - ./data:/data
     #env_file: ./backend/.env
     build: ./backend
     ports:
@@ -11,10 +13,14 @@ services:
       EMOTION_MODEL_DIR: /models
       EMO_VALENCE_PATH: /models/valence.pth
       EMO_AROUSAL_PATH: /models/arousal.pth
+      EEG_RECORD_DIR: /data/eeg
+      DATABASE_URL: postgresql://neurobeet:neurobeet@db:5432/neurobeet
       FRONTEND_URL: "http://localhost:3001"
       MRT2_SERVER_URL: "http://mrt2:8799"
     depends_on:
       mrt2:
+        condition: service_healthy
+      db:
         condition: service_healthy
     deploy:
       resources:
@@ -23,6 +29,27 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
+
+  db:
+    image: postgres:17
+    environment:
+      # Local experiment DB, reachable only from this machine (see ports below).
+      POSTGRES_USER: neurobeet
+      POSTGRES_PASSWORD: neurobeet
+      POSTGRES_DB: neurobeet
+      TZ: Asia/Tokyo
+      PGTZ: Asia/Tokyo
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Schema is applied only when the pgdata volume is empty (first start).
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:5432:5432"   # for psql / pandas on the host
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U neurobeet -d neurobeet"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
   mrt2:
     build: ./mrt2_poc
@@ -46,6 +73,7 @@ services:
       - backend
 
 volumes:
+  pgdata:
   mrt2-models:
     # 以前 docker run で作成・ダウンロード済みのボリュームを再利用する
     name: mrt2-models

@@ -194,3 +194,6 @@ analysis_results/
 !backend/word_haku_api/routers/eeg2word/best_model.pt
 !backend/word_haku_api/routers/eeg2word/best_model5.pt
 !backend/word_haku_api/routers/eeg2word/best_model_EEGNetWithAttention.pth
+
+# 生EEGの録画（compose の ./data ボリューム）
+/data/

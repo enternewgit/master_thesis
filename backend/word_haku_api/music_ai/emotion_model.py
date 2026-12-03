@@ -358,6 +358,10 @@ class EmotionModel:
             return None, None
 
     def _normalize_with_stats(self, x: torch.Tensor, mean: Optional[torch.Tensor], std: Optional[torch.Tensor]):
+        # Set from the preprocess config by loader.load_emotion_model; when the
+        # config normalizes per window, the training-set stats must not be applied too.
+        if not getattr(self, "use_stats", True):
+            return x
         if mean is None or std is None:
             return x
         mean = mean.to(x.device)

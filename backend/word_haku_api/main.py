@@ -15,6 +15,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from word_haku_api.routers.route_eeg_emotion import router as route_eeg_emotion
 from word_haku_api.routers.route_music import router as route_music
 from word_haku_api.routers.route_experiment import router as route_experiment
+from word_haku_api.routers.route_sessions import router as route_sessions
+from word_haku_api import expdb
 from decouple import config
 
 app = FastAPI()
@@ -31,6 +33,12 @@ app.add_middleware(
 app.include_router(route_eeg_emotion, prefix="/eeg_emotion", tags=["eeg_emotion"])
 app.include_router(route_music, prefix="/music", tags=["music"])
 app.include_router(route_experiment, prefix="/experiment", tags=["experiment"])
+app.include_router(route_sessions, prefix="/sessions", tags=["sessions"])
+
+
+@app.on_event("shutdown")
+async def close_experiment_db():
+    await expdb.close()
 
 
 @app.get("/")
