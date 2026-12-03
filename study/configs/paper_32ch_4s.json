@@ -1,0 +1,125 @@
+{
+  "name": "paper-32ch",
+  "data": {
+    "raw_dir": "/content/drive/MyDrive/Graduation_Research/MEEGDateset",
+    "prepared_dir": "/content/drive/MyDrive/Graduation_Research/MEEG_prepared_256hz_32ch",
+    "source_fs": 1000,
+    "target_fs": 256,
+    "bandpass": [
+      1.0,
+      50.0
+    ],
+    "filter_order": 4,
+    "channels": [
+      "Fp1",
+      "Fp2",
+      "AF3",
+      "AF4",
+      "Fz",
+      "F3",
+      "F4",
+      "F7",
+      "F8",
+      "FC1",
+      "FC2",
+      "FC5",
+      "FC6",
+      "Cz",
+      "C3",
+      "C4",
+      "T7",
+      "T8",
+      "CP1",
+      "CP2",
+      "CP5",
+      "CP6",
+      "Pz",
+      "P3",
+      "P4",
+      "P7",
+      "P8",
+      "PO3",
+      "PO4",
+      "Oz",
+      "O1",
+      "O2"
+    ],
+    "meeg_index": {
+      "Fp1": 0,
+      "Fp2": 1,
+      "AF3": 2,
+      "AF4": 3,
+      "Fz": 4,
+      "F3": 5,
+      "F4": 6,
+      "F7": 7,
+      "F8": 8,
+      "FC1": 9,
+      "FC2": 10,
+      "FC5": 11,
+      "FC6": 12,
+      "Cz": 13,
+      "C3": 14,
+      "C4": 15,
+      "T7": 16,
+      "T8": 17,
+      "CP1": 18,
+      "CP2": 19,
+      "CP5": 20,
+      "CP6": 21,
+      "Pz": 22,
+      "P3": 23,
+      "P4": 24,
+      "P7": 25,
+      "P8": 26,
+      "PO3": 27,
+      "PO4": 28,
+      "Oz": 29,
+      "O1": 30,
+      "O2": 31
+    }
+  },
+  "window": {
+    "seconds": 4.0,
+    "stride_seconds": 4.0
+  },
+  "normalization": "window_zscore",
+  "labels": [
+    "Valence",
+    "Arousal"
+  ],
+  "models": [
+    "Mamba_Bi"
+  ],
+  "d_model": 64,
+  "cv": {
+    "mode": "trial",
+    "outer_folds": 10,
+    "inner_val_fraction": 0.15
+  },
+  "hpo": {
+    "trials": 8,
+    "epochs": 5,
+    "lr": [
+      0.0001,
+      0.001
+    ],
+    "batch_size": [
+      64,
+      128
+    ]
+  },
+  "train": {
+    "max_epochs": 30,
+    "patience": 5
+  },
+  "vote_n": [
+    1,
+    2,
+    4,
+    8,
+    14
+  ],
+  "seed": 42,
+  "output_dir": "/content/drive/MyDrive/Graduation_Research/runs"
+}
